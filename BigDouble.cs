@@ -1,4 +1,4 @@
-// BigDouble - C# port of break_eternity.js 2.1.3 (https://github.com/Patashu/break_eternity.js, MIT license)
+// BigDouble - C# port of break_eternity.js 2.1.3, checked against 2.2.2 (https://github.com/Patashu/break_eternity.js, MIT license)
 // for Unity 6 / C# 9 / .NET Standard 2.0+.
 //
 // Sections of this file:
@@ -7,7 +7,8 @@
 //   3. Parsing (Parse/TryParse) and string conversion (ToString, ToSaveString, toFixed ...)
 //   4. Hyperoperators: tetration, super-logarithm, layeradd, Lambert W, super-roots, pentation
 //   5. Lowercase static aliases from break_eternity.js and the previous C# port
-//   6. SerializableBigDouble: string wrapper for save files
+//   6. Additional helpers: BitIncrement, HybridIncrement, DivRem, CopySign, Exp2, IsDouble, ToDoubleNoOverflow, LogStar10, ParseSilent ...
+//   7. SerializableBigDouble: string wrapper for save files
 // LRUCache.cs (cache used by Parse) is required as well.
 //
 // The value of a BigDouble is sign * 10^10^...^10^mag with 'layer' tens.
@@ -8202,6 +8203,312 @@ namespace BreakEternity
         }
 
         #endregion
+
+        // =========================================================================================================
+        // 6. Additional helpers (added 30.11.2026).
+        // Everything here is additive: no other method changes its behaviour.
+        // =========================================================================================================
+
+        // ---------------------------------------------------------------------------------------------------------
+        // Neighbouring values
+        // ---------------------------------------------------------------------------------------------------------
+
+        /// <summary>Next larger double (like Math.BitIncrement, which .NET Standard 2.0 does not have).</summary>
+        private static double NextUpD(double x)
+        {
+            if (double.IsNaN(x) || double.IsPositiveInfinity(x))
+            {
+                return x;
+            }
+            if (x == 0)
+            {
+                return double.Epsilon;
+            }
+            long bits = BitConverter.DoubleToInt64Bits(x);
+            bits += x > 0 ? 1 : -1;
+            return BitConverter.Int64BitsToDouble(bits);
+        }
+
+        /// <summary>Next smaller double.</summary>
+        private static double NextDownD(double x)
+        {
+            return -NextUpD(-x);
+        }
+
+        /// <summary>
+        /// The next larger value this type can store: the smallest possible step upwards.
+        /// At layer 0 this is the next double; from layer 1 on the stored exponent (mag) moves by one step.
+        /// 0 becomes the smallest positive double (5e-324). NaN and ±Infinity are returned unchanged.
+        /// Useful for limits ("strictly greater than"), tests and counters that must never stand still.
+        /// </summary>
+        public readonly BigDouble BitIncrement()
+        {
+            if (!IsFiniteD(_mag) || !IsFiniteD(_layer) || double.IsNaN(_sign))
+            {
+                return this;
+            }
+            if (_sign == 0)
+            {
+                return dNumberMin;
+            }
+            if (_layer == 0)
+            {
+                return fromNumber(NextUpD(_sign * _mag));
+            }
+            // From layer 1 on the value grows with mag for positive numbers and shrinks for negative ones.
+            return FC(_sign, _layer, _sign > 0 ? NextUpD(_mag) : NextDownD(_mag));
+        }
+
+        /// <summary>
+        /// The next smaller value this type can store (see <see cref="BitIncrement()"/>).
+        /// 0 becomes minus the smallest positive double. NaN and ±Infinity are returned unchanged.
+        /// </summary>
+        public readonly BigDouble BitDecrement()
+        {
+            return neg().BitIncrement().neg();
+        }
+
+        /// <summary>Next larger storable value (see <see cref="BitIncrement()"/>).</summary>
+        public static BigDouble BitIncrement(BigDouble value)
+        {
+            return value.BitIncrement();
+        }
+
+        /// <summary>Next smaller storable value (see <see cref="BitDecrement()"/>).</summary>
+        public static BigDouble BitDecrement(BigDouble value)
+        {
+            return value.BitDecrement();
+        }
+
+        /// <summary>
+        /// Adds 1 - or, if adding 1 would not change the value any more (from about 9e15 on), takes the smallest
+        /// possible step upwards (<see cref="BitIncrement()"/>). A counter increased with this method never stands still.
+        /// </summary>
+        public readonly BigDouble HybridIncrement()
+        {
+            BigDouble result = add(dOne);
+            if (result.eq(this) && IsFiniteD(_mag) && IsFiniteD(_layer))
+            {
+                return BitIncrement();
+            }
+            return result;
+        }
+
+        /// <summary>
+        /// Subtracts 1 - or, if subtracting 1 would not change the value any more, takes the smallest possible step
+        /// downwards (<see cref="BitDecrement()"/>).
+        /// </summary>
+        public readonly BigDouble HybridDecrement()
+        {
+            BigDouble result = sub(dOne);
+            if (result.eq(this) && IsFiniteD(_mag) && IsFiniteD(_layer))
+            {
+                return BitDecrement();
+            }
+            return result;
+        }
+
+        /// <summary>Adds 1 or takes the smallest step upwards (see <see cref="HybridIncrement()"/>).</summary>
+        public static BigDouble HybridIncrement(BigDouble value)
+        {
+            return value.HybridIncrement();
+        }
+
+        /// <summary>Subtracts 1 or takes the smallest step downwards (see <see cref="HybridDecrement()"/>).</summary>
+        public static BigDouble HybridDecrement(BigDouble value)
+        {
+            return value.HybridDecrement();
+        }
+
+        // ---------------------------------------------------------------------------------------------------------
+        // Arithmetic helpers
+        // ---------------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Truncated quotient and remainder in one call: returns trunc(this / other), the remainder has the sign of
+        /// this (like the % operator, see <see cref="mod(BigDouble, bool)"/>). Example: 17 DivRem 5 = 3, remainder 2.
+        /// Note: for very large values the remainder is 0, because such numbers no longer have exact digits.
+        /// </summary>
+        public readonly BigDouble DivRem(BigDouble other, out BigDouble remainder)
+        {
+            remainder = mod(other);
+            return div(other).trunc();
+        }
+
+        /// <summary>Truncated quotient and remainder in one call (see <see cref="DivRem(BigDouble, out BigDouble)"/>).</summary>
+        public static BigDouble DivRem(BigDouble value, BigDouble other, out BigDouble remainder)
+        {
+            return value.DivRem(other, out remainder);
+        }
+
+        /// <summary>
+        /// The absolute value of <paramref name="magnitude"/> with the sign of <paramref name="signSource"/>
+        /// (0 counts as positive). NaN stays NaN.
+        /// </summary>
+        public static BigDouble CopySign(BigDouble magnitude, BigDouble signSource)
+        {
+            BigDouble absolute = magnitude.abs();
+            return signSource._sign < 0 ? absolute.neg() : absolute;
+        }
+
+        /// <summary>2 ^ this.</summary>
+        public readonly BigDouble exp2()
+        {
+            return dTwo.pow(this);
+        }
+
+        /// <summary>2 ^ value.</summary>
+        public static BigDouble Exp2(BigDouble value)
+        {
+            return dTwo.pow(value);
+        }
+
+        // ---------------------------------------------------------------------------------------------------------
+        // Checks
+        // ---------------------------------------------------------------------------------------------------------
+
+        /// <summary>True if the value is below 0 (NaN and 0 are not negative).</summary>
+        public static bool IsNegative(BigDouble value)
+        {
+            return value._sign < 0;
+        }
+
+        /// <summary>True if the value is above 0 (NaN and 0 are not positive).</summary>
+        public static bool IsPositive(BigDouble value)
+        {
+            return value._sign > 0;
+        }
+
+        /// <summary>
+        /// True if the value fits into a double without overflow and without turning a non-zero value into 0
+        /// (the same check as <see cref="TryToDouble(out double)"/>). Use it to choose a fast double path.
+        /// </summary>
+        public readonly bool IsDouble()
+        {
+            return TryToDouble(out _);
+        }
+
+        /// <summary>True if the value fits into a double (see <see cref="IsDouble()"/>).</summary>
+        public static bool IsDouble(BigDouble value)
+        {
+            return value.TryToDouble(out _);
+        }
+
+        // ---------------------------------------------------------------------------------------------------------
+        // Conversions that never overflow
+        // ---------------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Converts to double, but clamps instead of overflowing: values beyond ±1.79e308 become ±double.MaxValue,
+        /// non-zero values below 5e-324 become ±double.Epsilon instead of 0. NaN stays NaN, ±Infinity stays ±Infinity.
+        /// Handy for UI and Unity APIs (progress bars, sliders) that must never receive Infinity or a wrong 0.
+        /// </summary>
+        public readonly double ToDoubleNoOverflow()
+        {
+            double converted = toNumber();
+            if (double.IsNaN(converted) || !IsFiniteD(_mag) || !IsFiniteD(_layer))
+            {
+                return converted;
+            }
+            if (double.IsInfinity(converted))
+            {
+                return _sign < 0 ? -double.MaxValue : double.MaxValue;
+            }
+            if (converted == 0 && _sign != 0)
+            {
+                return _sign < 0 ? -double.Epsilon : double.Epsilon;
+            }
+            return converted;
+        }
+
+        /// <summary>
+        /// Converts to float, clamping like <see cref="ToDoubleNoOverflow()"/>: beyond ±3.4e38 becomes ±float.MaxValue,
+        /// non-zero values below 1.4e-45 become ±float.Epsilon. NaN stays NaN, ±Infinity stays ±Infinity.
+        /// </summary>
+        public readonly float ToFloatNoOverflow()
+        {
+            double converted = ToDoubleNoOverflow();
+            if (double.IsNaN(converted) || double.IsInfinity(converted))
+            {
+                return (float)converted;
+            }
+            if (converted > float.MaxValue)
+            {
+                return float.MaxValue;
+            }
+            if (converted < -float.MaxValue)
+            {
+                return -float.MaxValue;
+            }
+            float result = (float)converted;
+            if (result == 0 && converted != 0)
+            {
+                return converted < 0 ? -float.Epsilon : float.Epsilon;
+            }
+            return result;
+        }
+
+        // ---------------------------------------------------------------------------------------------------------
+        // Size class
+        // ---------------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Iterated logarithm log*: how often log10 must be applied until the value is at most 1.
+        /// 1 and below → 0, 10 → 1, 1e10 → 2, 1e1e10 → 3, and so on. NaN → NaN, +Infinity → +Infinity.
+        /// A cheap "size class" of a number, e.g. to switch notations or colour numbers by magnitude.
+        /// </summary>
+        public readonly double LogStar10()
+        {
+            if (double.IsNaN(_sign) || double.IsNaN(_mag) || double.IsNaN(_layer))
+            {
+                return double.NaN;
+            }
+            if (!lte(dOne) && (!IsFiniteD(_mag) || !IsFiniteD(_layer)))
+            {
+                return double.PositiveInfinity;
+            }
+            if (lte(dOne))
+            {
+                return 0;
+            }
+            // Positive and above 1: after `layer` logarithms the value is mag.
+            double count = _layer;
+            double m = _mag;
+            while (m > 1)
+            {
+                m = Math.Log10(m);
+                count++;
+            }
+            return count;
+        }
+
+        /// <summary>Iterated logarithm log* (see <see cref="LogStar10()"/>).</summary>
+        public static double LogStar10(BigDouble value)
+        {
+            return value.LogStar10();
+        }
+
+        // ---------------------------------------------------------------------------------------------------------
+        // Parsing without exceptions
+        // ---------------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Parses like <see cref="TryParse(string, out BigDouble)"/>, but returns 0 instead of failing
+        /// (for robust loading of save games and user input).
+        /// </summary>
+        public static BigDouble ParseSilent(string value)
+        {
+            return TryParse(value, out BigDouble result) ? result : dZero;
+        }
+
+        /// <summary>
+        /// Parses culture-aware like <see cref="TryParse(string, IFormatProvider, out BigDouble)"/>, but returns 0
+        /// instead of failing.
+        /// </summary>
+        public static BigDouble ParseSilent(string value, IFormatProvider provider)
+        {
+            return TryParse(value, provider, out BigDouble result) ? result : dZero;
+        }
     }
 
     // ================================================================================================================

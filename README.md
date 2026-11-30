@@ -1,6 +1,6 @@
 # BreakEternitySharp
 
-A C# port of [break_eternity.js](https://github.com/Patashu/break_eternity.js) 2.1.3 for Unity. `BigDouble` holds numbers up to 10^^1.79e308 (a power tower of 1.79e308 tens) and works like `double` in your code. Basic math does not allocate.
+A C# port of [break_eternity.js](https://github.com/Patashu/break_eternity.js) for Unity – ported from 2.1.3 and verified against the latest release, 2.2.2. `BigDouble` holds numbers up to 10^^1.79e308 (a power tower of 1.79e308 tens) and works like `double` in your code. Basic math does not allocate.
 
 ```csharp
 using BreakEternity;
@@ -13,6 +13,14 @@ if (joule >= price) joule -= price;
 ```
 
 This is a new port from the JavaScript source, not a fork of [Pannoniae/BreakEternity.cs](https://github.com/Pannoniae/BreakEternity.cs).
+
+## Why this port
+
+- **More accurate than the original.** 66,000 random computations against break_eternity.js 2.2.2 – every operation, from `+` to pentation, across all layers – with no unexplained difference. Where the result differs, it is because the original is wrong: `Pow(2, 3)` is 8 here, not 7.999999999999999; `Sqrt(1e-42)` is 1e-21 here, NaN in break_eternity.js. This port divided `-5 / 3` correctly before 2.2.2 fixed it in the original.
+- **Exact where `double` is exact.** `Sqrt` is correctly rounded (0.5 ulp), `Factorial(5)` is exactly 120, purchase formulas land exactly on their limits.
+- **Never hangs.** Searches and recursions are capped. `Slog(-5)` takes over a second in break_eternity.js; here it takes microseconds.
+- **Made for Unity.** Inspector support, lossless and culture-independent saving that survives JsonUtility, Newtonsoft and System.Text.Json, no allocations in basic math. Runs in Mono and IL2CPP on Windows, Web and Android.
+- **Tested like a library should be.** 310 automated tests, break_eternity.js's own unit tests ported to C#, about 240,000 comparisons against the JavaScript original, and mutation testing with 1659 injected faults.
 
 **No maintenance is promised.** I made this for my own incremental game and share it as it is. Issues may go unanswered, so feel free to fork it.
 
@@ -71,6 +79,18 @@ BigDouble loaded = JsonUtility.FromJson<SaveData>(json).joule;
 
 `x.ToSaveString()` and `BigDouble.Parse(text)` do the same for your own formats.
 
+**Helpers for games.** Small things that otherwise end up as bugs:
+
+| Method | What it is for |
+|---|---|
+| `x.HybridIncrement()`, `HybridDecrement()` | +1 – or, once +1 no longer changes a huge number, the smallest possible step. A counter built on it never stands still. |
+| `x.ToDoubleNoOverflow()`, `ToFloatNoOverflow()` | Converts for sliders, progress bars and other Unity APIs, clamping instead of returning Infinity or a wrong 0. |
+| `BigDouble.ParseSilent(text)` | Parses, but returns 0 instead of throwing – for damaged saves or player input. |
+| `x.DivRem(y, out rest)` | Quotient and remainder in one call ("how many can I buy, and what is left"). |
+| `x.LogStar10()` | The size class of a number: how often `Log10` is needed to get down to 1 (10 → 1, 1e10 → 2, ee10 → 3). Handy for switching notations or colouring numbers. |
+| `x.BitIncrement()`, `BitDecrement()` | The next larger or smaller storable value, for limits and tests. |
+| `x.IsDouble()`, `IsNegative`, `IsPositive`, `CopySign`, `Exp2` | Checks and shortcuts. |
+
 ## When you switch from `double`
 
 These all fail silently. Each one came up while moving a real game to `BigDouble`.
@@ -117,9 +137,12 @@ A real game's formulas ran 6 to 7 times slower than with `double`. Its full fram
 
 Results match the original down to the last few bits, except for these deliberate fixes and a few smaller ones of the same kind:
 
-| Input | break_eternity.js 2.1.3 | This port |
+| Input | break_eternity.js 2.1.3 / 2.2.2 | This port |
 |---|---|---|
 | `Pow(2, 3)` | 7.999999999999999 | 8 |
+| `Sqrt(1e-42)` | NaN | 1e-21 |
+| `-5 / 3` | 1.6666666666666665 (fixed in 2.2.2) | 1.6666666666666667 |
+| `Slog(-5)` and similar with negative input | about 1 s per call | microseconds |
 | `Factorial(5)` | 120.00000000000037 | 120 |
 | `Infinity * -2`, `0 * Infinity` | Infinity, Infinity | -Infinity, NaN |
 | `NaN <= 1`, `NaN >= 1` | true | false |
@@ -140,13 +163,13 @@ Results match the original down to the last few bits, except for these deliberat
 | Unity 6.6 Web (WebAssembly) | Player checks pass with Managed Stripping High |
 | Unity 6.6 Android, IL2CPP, ARM64 | Player checks pass on one physical device |
 | Unity 2022.3 Windows, Mono | Self-test and player checks pass |
-| .NET 8 | All 303 tests pass |
+| .NET 8 | All 310 tests pass |
 
 **Not tested:** iOS, older Android devices and 32-bit ARM, Burst, Unity older than 2022.3, and the serializers Easy Save, Odin, MessagePack and Protobuf.
 
 The test projects are not in this repository; you can run the self-test above yourself. They covered:
 
-- about 174,000 comparisons against the unmodified JavaScript over 84 functions, with no unexplained difference
+- about 174,000 comparisons against the unmodified JavaScript (2.1.3) over 84 functions, and 66,000 more against 2.2.2, with no unexplained difference
 - break_eternity.js's own unit tests, ported to C#, with no failures
 - mutation testing with 1659 injected faults, which found gaps in the tests but no bug in the library
 - a real incremental game moved to `BigDouble` as a test: up to the limit of `double`, the score stayed within 1e-12 of the `double` version and no game decision differed

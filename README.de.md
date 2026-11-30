@@ -1,7 +1,22 @@
 # BigDouble (BreakEternity.cs) – Kurzanleitung
 
-C#-Portierung von **break_eternity.js 2.1.3** für Unity 6 (C# 9, .NET Standard 2.0/2.1, Mono und IL2CPP).
+C#-Portierung von **break_eternity.js** (portiert von 2.1.3, abgeglichen mit der neuesten Version 2.2.2) für Unity 6 (C# 9, .NET Standard 2.0/2.1, Mono und IL2CPP).
 Zahlen bis ca. 10^^1,79e308 (Potenzturm aus 1,79e308 Zehnen) und bis hinunter zu deren Kehrwert.
+
+## Warum diese Portierung
+
+- **Genauer als das Original.** 66.000 Zufallsrechnungen gegen break_eternity.js 2.2.2 – alle Rechenarten von `+` bis
+  Pentation, über alle Ebenen – ohne ungeklärte Abweichung. Wo das Ergebnis abweicht, irrt das Original: `Pow(2, 3)` ist
+  hier 8 statt 7,999999999999999, `Sqrt(1e-42)` ist 1e-21 statt NaN. `-5 / 3` rechnete diese Portierung schon korrekt,
+  bevor break_eternity.js es in 2.2.2 behoben hat.
+- **Exakt, wo `double` exakt ist.** `Sqrt` ist korrekt gerundet (0,5 ulp), `Factorial(5)` ist genau 120, Kaufformeln
+  treffen ihre Grenzen exakt.
+- **Hängt nie.** Suchen und Rekursionen sind begrenzt. `Slog(-5)` dauert in break_eternity.js über eine Sekunde, hier
+  Mikrosekunden.
+- **Für Unity gemacht.** Inspector-Anzeige, verlustfreies und sprachunabhängiges Speichern (JsonUtility, Newtonsoft,
+  System.Text.Json), keine Speicherallokationen beim Rechnen; Mono und IL2CPP auf Windows, Web und Android geprüft.
+- **Gründlich getestet.** 310 automatische Tests, die Unit-Tests von break_eternity.js nach C# übertragen, etwa 240.000
+  Vergleiche mit dem JavaScript-Original und ein Mutationstest mit 1659 eingebauten Fehlern.
 
 ## Installation
 
@@ -18,8 +33,8 @@ Für die Funktion von BigDouble werden nur **zwei Dateien** gebraucht, z. B. in 
 Die beiden Editor-Dateien gehören in einen Ordner namens `Editor`; Unity kompiliert sie dann nur im Editor. Das
 Beispiel ist eine normale Komponente (`BigDoubleExample` an ein leeres GameObject hängen); es wird nicht gebraucht.
 
-`BigDouble.cs` ist in sechs Abschnitte gegliedert (siehe Kommentar am Dateianfang): Grundlagen und Rechnen,
-Operatoren und C#-API, Parsen/Text, Hyperoperationen, Kompatibilitäts-Namen, `SerializableBigDouble`.
+`BigDouble.cs` ist in sieben Abschnitte gegliedert (siehe Kommentar am Dateianfang): Grundlagen und Rechnen,
+Operatoren und C#-API, Parsen/Text, Hyperoperationen, Kompatibilitäts-Namen, Hilfsfunktionen, `SerializableBigDouble`.
 
 ## Rechnen wie mit `double`
 
@@ -234,6 +249,20 @@ funktionieren weiterhin.
 Für die Anzeige (`NumberFormatter`) sind gedacht: `x.mantissa` (in [1, 10) für Layer 0/1), `x.exponent`,
 `x.layer`, `x.mag`, `x.sign`.
 
+### Hilfsfunktionen für Spiele
+
+Kleinigkeiten, aus denen sonst Fehler werden:
+
+| Methode | Wofür |
+|---|---|
+| `x.HybridIncrement()`, `HybridDecrement()` | +1 – oder, wenn +1 eine riesige Zahl nicht mehr verändert, der kleinstmögliche Schritt. Ein Zähler damit bleibt nie stehen. |
+| `x.ToDoubleNoOverflow()`, `ToFloatNoOverflow()` | Umwandlung für Slider, Fortschrittsbalken und andere Unity-APIs: begrenzt statt Infinity oder einer falschen 0. |
+| `BigDouble.ParseSilent(text)` | Liest Text ein, liefert aber 0 statt einer Ausnahme – für beschädigte Spielstände oder Spielereingaben. |
+| `x.DivRem(y, out rest)` | Quotient und Rest in einem Aufruf („wie viele kann ich kaufen, und was bleibt übrig“). |
+| `x.LogStar10()` | Größenklasse einer Zahl: wie oft `Log10` nötig ist, bis sie höchstens 1 ist (10 → 1, 1e10 → 2, ee10 → 3). Praktisch zum Umschalten der Notation oder für Farben. |
+| `x.BitIncrement()`, `BitDecrement()` | Nächstgrößerer bzw. nächstkleinerer speicherbarer Wert, für Grenzen und Tests. |
+| `x.IsDouble()`, `IsNegative`, `IsPositive`, `CopySign`, `Exp2` | Prüfungen und Kurzformen. |
+
 ## Speichern und Laden
 
 **Empfohlen: `SerializableBigDouble` im Speicherstand.** Speichert den Wert als verlustfreien, kulturunabhängigen
@@ -350,7 +379,7 @@ beim Ändern geschrieben, das Anzeigen verliert nichts.
 | Unity 6.6 Web (WebAssembly) | Player-Prüfungen bestanden, Managed Stripping High |
 | Unity 6.6 Android (IL2CPP, ARM64) | Player-Prüfungen bestanden auf einem echten Gerät, Managed Stripping High |
 | Unity 2022.3 Windows, Mono | Selbsttest und Player-Prüfungen bestanden |
-| .NET 8 | vollständige Testsuite |
+| .NET 8 | vollständige Testsuite (310 Tests) |
 
 Die Bibliothek kompiliert ab C# 8 (Unity 2020.2 und neuer); ältere Editoren als 2022.3 sind nicht geprüft.
 
